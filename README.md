@@ -1,16 +1,15 @@
 # HashGuard
 
-HashGuard is an educational Java command-line demonstrator for password security. It shows how password strength, character encoding, hashing, salting, and a small controlled brute-force search work.
+HashGuard is an educational Java command-line prototype that checks password strength and explains how a password could be improved.
 
-> This project is for local classroom demonstrations only. The brute-force feature is intentionally limited to short lowercase passwords and never attacks accounts, websites, or files.
+> This project is for local classroom demonstrations only. Do not enter a real password.
 
-## Features
+## Current prototype
 
-- Password-strength analysis with feedback
-- SHA-256 hashing demonstration
-- Salted vs. unsalted hash comparison
-- Password bytes displayed as hexadecimal
-- Controlled brute-force demonstration for passwords up to four lowercase letters
+- Clear weak, moderate, or strong rating
+- Score based on length, character variety, and predictable patterns
+- Suggestions for improving the password
+- Visual strength bar
 - Estimated search-space size based on length and character set
 
 ## Run
@@ -24,11 +23,12 @@ java -cp out PasswordSecurityDemo
 
 ## Planned extensions
 
+- Add SHA-256 hashing and salting demonstrations
 - Add bcrypt or Argon2 timing comparisons
 - Add a graphical interface
-- Add charts for search-space growth
-- Add unit tests and a small dictionary-pattern detector
+- Add a safe, controlled brute-force visualization
+- Add charts and unit tests
 
 ## Educational focus
 
-HashGuard connects cybersecurity concepts to computer organization by showing that passwords become bytes in memory, hashing performs repeated bit-level operations, and runtime/memory usage affect security decisions.
+HashGuard connects cybersecurity concepts to computer organization by showing how software analyzes input, estimates a search space, and uses simple algorithms to make a security-related decision.
