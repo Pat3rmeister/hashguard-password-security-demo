@@ -16,6 +16,10 @@ public class PasswordSecurityDemo {
         System.out.println("Do not enter a real password.\n");
 
         while (true) {
+            System.out.println("Stronger passwords typically have:");
+            System.out.println("• 8 or more characters");
+            System.out.println("• Uppercase and lowercase letters");
+            System.out.println("• Numbers and special characters\n");
             System.out.print("Password (or type 'exit'): ");
             String password = INPUT.nextLine();
             if (password.equalsIgnoreCase("exit")) {
