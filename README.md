@@ -30,7 +30,23 @@ The app opens seven focused labs:
 - **Byte Inspector** — maps sample text to UTF-8 bytes, decimal, hexadecimal,
   binary, and a graphical byte-cell view.
 
-The header also includes help, reset-all, and safety guidance controls.
+## Navigation and interaction
+
+HashGuard is organized as a learning path instead of a flat collection of
+screens:
+
+- **Start here** — Guided Demo
+- **Understand the data** — Strength Lab and Byte Inspector
+- **Protect passwords** — Hash + Salt and Verification
+- **Measure & simulate** — Speed Lab and Brute-Force Visualizer
+
+Use the **Navigate** menu, the visible **Previous lab / Next lab** controls, or
+`Ctrl+1` through `Ctrl+7` to jump between labs. During the Guided Demo, the
+**Open related lab** button follows the current step so a presenter can move
+from an explanation directly into the matching interactive visualization.
+
+The header also includes Start here, quick-tour, reset-all, and safety guidance
+controls.
 
 ## Run the graphical app
 
