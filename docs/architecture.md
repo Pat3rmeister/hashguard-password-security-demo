@@ -14,6 +14,7 @@ flowchart TD
     F --> G[Verification comparison]
     B --> H[Bounded SwingWorker demos]
     H --> I[Timing and brute-force graphics]
+    J[Menu hierarchy and lab navigation] --> B
 ```
 
 ## Main pieces
@@ -23,10 +24,12 @@ flowchart TD
 - `hash` performs the fast SHA-256 demonstration.
 - `pbkdf2` derives a salted password-storage value using the Java standard
   library.
-- `HashGuardFrame` owns the tabs and keeps all interactions local to the
-  desktop process.
+- `HashGuardFrame` owns the tabs, grouped menu hierarchy, learning-path
+  navigation, and keeps all interactions local to the desktop process.
 - `SwingWorker` keeps timing, PBKDF2, guided-demo, and toy-search work off the
   Swing event-dispatch thread so the interface remains responsive.
+- The Guided Demo exposes the related lab for each step, while Previous/Next
+  controls and keyboard shortcuts make the sequence easy to present.
 - The custom `JPanel` classes draw the meter, digest cells, timing bars,
   byte map, and brute-force progress graphic.
 
