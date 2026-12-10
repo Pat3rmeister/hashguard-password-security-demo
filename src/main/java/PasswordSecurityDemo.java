@@ -2,8 +2,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Scanner;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 /**
  * HashGuard: an educational password-security demonstrator.
@@ -22,11 +25,12 @@ public class PasswordSecurityDemo {
                 case "1" -> analyzePassword();
                 case "2" -> demonstrateHashing();
                 case "3" -> demonstrateSalting();
-                case "4" -> {
+                case "4" -> demonstrateSlowHashing();
+                case "5" -> {
                     System.out.println("Thanks for trying HashGuard!");
                     return;
                 }
-                default -> System.out.println("Please choose an option from 1 to 4.");
+                default -> System.out.println("Please choose an option from 1 to 5.");
             }
             System.out.println();
         }
@@ -39,7 +43,8 @@ public class PasswordSecurityDemo {
         System.out.println("1. Check password strength");
         System.out.println("2. Demonstrate SHA-256 hashing");
         System.out.println("3. Demonstrate salting");
-        System.out.println("4. Exit");
+        System.out.println("4. Compare fast and slow hashing");
+        System.out.println("5. Exit");
         System.out.print("Choose an option: ");
     }
 
@@ -113,6 +118,42 @@ public class PasswordSecurityDemo {
         System.out.println("A hash is designed to be one-way and difficult to reverse.");
     }
 
+    private static void demonstrateSlowHashing() {
+        String password = readSamplePassword();
+        byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
+        byte[] salt = randomSalt();
+        int iterations = 120_000;
+        int shaAttempts = 10_000;
+        int pbkdfAttempts = 3;
+
+        // Warm up the JVM so the comparison is less affected by startup costs.
+        hash(passwordBytes);
+        pbkdf2(password, salt, iterations);
+
+        long shaStart = System.nanoTime();
+        for (int i = 0; i < shaAttempts; i++) hash(passwordBytes);
+        long shaNanos = System.nanoTime() - shaStart;
+
+        long pbkdfStart = System.nanoTime();
+        for (int i = 0; i < pbkdfAttempts; i++) pbkdf2(password, salt, iterations);
+        long pbkdfNanos = System.nanoTime() - pbkdfStart;
+
+        double shaPerAttempt = shaNanos / 1_000_000.0 / shaAttempts;
+        double pbkdfPerAttempt = pbkdfNanos / 1_000_000.0 / pbkdfAttempts;
+
+        System.out.println("\n------ Fast vs. Slow Hashing ------");
+        System.out.println("SHA-256 attempts tested: " + shaAttempts);
+        System.out.printf("SHA-256 average time:    %.4f ms%n", shaPerAttempt);
+        System.out.println("PBKDF2 iterations:        " + iterations);
+        System.out.println("PBKDF2 attempts tested:   " + pbkdfAttempts);
+        System.out.printf("PBKDF2 average time:      %.2f ms%n", pbkdfPerAttempt);
+        System.out.printf("Slow hashing was about %.0fx slower in this run.%n",
+                Math.max(1.0, pbkdfPerAttempt / Math.max(shaPerAttempt, 0.0001)));
+        System.out.println("----------------------------------");
+        System.out.println("Fast hashes are useful for integrity checks, but password storage should use a slow, salted, adaptive method.");
+        System.out.println("This demo uses PBKDF2 from the Java standard library as a classroom stand-in for bcrypt or Argon2.");
+    }
+
     private static void demonstrateSalting() {
         String password = readSamplePassword();
         byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
@@ -157,6 +198,16 @@ public class PasswordSecurityDemo {
             return MessageDigest.getInstance("SHA-256").digest(input);
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    private static byte[] pbkdf2(String password, byte[] salt, int iterations) {
+        try {
+            PBEKeySpec keySpec = new PBEKeySpec(password.toCharArray(), salt, iterations, 256);
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(keySpec).getEncoded();
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("PBKDF2 is unavailable", exception);
         }
     }
 
