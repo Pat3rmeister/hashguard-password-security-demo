@@ -27,6 +27,9 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JMenu;
+import javax.swing.JMenuBar;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
 import javax.swing.JProgressBar;
@@ -35,6 +38,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JOptionPane;
+import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -61,6 +65,15 @@ public class PasswordSecurityDemo {
     private static final Font BODY_FONT = new Font("SansSerif", Font.PLAIN, 14);
     private static final Font SMALL_FONT = new Font("SansSerif", Font.PLAIN, 12);
     private static final Font MONO_FONT = new Font("Monospaced", Font.PLAIN, 13);
+    private static final String[] LAB_NAMES = {
+            "Guided Demo",
+            "Strength Lab",
+            "Hash + Salt",
+            "Speed Lab",
+            "Brute-Force Visualizer",
+            "Verification",
+            "Byte Inspector"
+    };
 
     public static void main(String[] args) {
         if (args.length > 0 && "--cli".equalsIgnoreCase(args[0])) {
@@ -410,6 +423,9 @@ public class PasswordSecurityDemo {
 
     private static class HashGuardFrame extends JFrame {
         private final JTabbedPane tabs = new JTabbedPane();
+        private JLabel navigationLabel;
+        private JButton previousLabButton;
+        private JButton nextLabButton;
 
         private JPasswordField strengthInput;
         private JLabel strengthRating;
@@ -462,6 +478,9 @@ public class PasswordSecurityDemo {
         private JProgressBar demoProgress;
         private JButton demoStart;
         private JButton demoStop;
+        private JButton demoLabButton;
+        private JLabel demoNowShowing;
+        private int demoTargetIndex = -1;
         private SwingWorker<Void, DemoUpdate> demoWorker;
 
         HashGuardFrame() {
@@ -472,8 +491,13 @@ public class PasswordSecurityDemo {
             setLocationRelativeTo(null);
             getContentPane().setBackground(BACKGROUND);
             setLayout(new BorderLayout());
+            setJMenuBar(buildMenuBar());
 
-            add(buildHeader(), BorderLayout.NORTH);
+            JPanel north = new JPanel(new BorderLayout());
+            north.setBackground(BACKGROUND);
+            north.add(buildHeader(), BorderLayout.NORTH);
+            north.add(buildNavigationBar(), BorderLayout.SOUTH);
+            add(north, BorderLayout.NORTH);
             styleTabs();
             tabs.addTab("Guided Demo", buildGuidedDemoTab());
             tabs.addTab("Strength Lab", buildStrengthTab());
@@ -482,8 +506,85 @@ public class PasswordSecurityDemo {
             tabs.addTab("Brute-Force Visualizer", buildBruteForceTab());
             tabs.addTab("Verification", buildVerificationTab());
             tabs.addTab("Byte Inspector", buildByteInspectorTab());
+            tabs.addChangeListener(event -> updateNavigationState());
             add(tabs, BorderLayout.CENTER);
             add(buildFooter(), BorderLayout.SOUTH);
+            updateNavigationState();
+        }
+
+        private JMenuBar buildMenuBar() {
+            JMenuBar menuBar = new JMenuBar();
+            menuBar.setBackground(SURFACE);
+            menuBar.setBorder(BorderFactory.createEmptyBorder(3, 12, 3, 12));
+
+            JMenu file = menu("File");
+            addMenuItem(file, "Reset all labs", this::resetAll, "control R");
+            file.addSeparator();
+            addMenuItem(file, "Exit", this::dispose, "control Q");
+
+            JMenu navigate = menu("Navigate");
+            JMenu startHere = menu("Start here");
+            startHere.add(labMenuItem(LAB_NAMES[0], 0, "control 1"));
+            navigate.add(startHere);
+
+            JMenu understand = menu("Understand the data");
+            understand.add(labMenuItem(LAB_NAMES[1], 1, "control 2"));
+            understand.add(labMenuItem(LAB_NAMES[6], 6, "control 7"));
+            navigate.add(understand);
+
+            JMenu protect = menu("Protect passwords");
+            protect.add(labMenuItem(LAB_NAMES[2], 2, "control 3"));
+            protect.add(labMenuItem(LAB_NAMES[5], 5, "control 6"));
+            navigate.add(protect);
+
+            JMenu measure = menu("Measure & simulate");
+            measure.add(labMenuItem(LAB_NAMES[3], 3, "control 4"));
+            measure.add(labMenuItem(LAB_NAMES[4], 4, "control 5"));
+            navigate.add(measure);
+            navigate.addSeparator();
+            addMenuItem(navigate, "Previous lab", this::previousLab, null);
+            addMenuItem(navigate, "Next lab", this::nextLab, null);
+
+            JMenu demo = menu("Guided demo");
+            addMenuItem(demo, "Run guided demo", () -> {
+                selectLab(0);
+                startGuidedDemo();
+            }, "F5");
+            addMenuItem(demo, "Stop guided demo", this::stopGuidedDemo, "shift F5");
+
+            JMenu help = menu("Help");
+            addMenuItem(help, "Quick tour", () -> {
+                selectLab(0);
+                showHelp();
+            }, "F1");
+            addMenuItem(help, "Safety boundaries", this::showSafety, null);
+            addMenuItem(help, "About HashGuard", this::showAbout, null);
+
+            menuBar.add(file);
+            menuBar.add(navigate);
+            menuBar.add(demo);
+            menuBar.add(help);
+            return menuBar;
+        }
+
+        private JMenu menu(String title) {
+            JMenu menu = new JMenu(title);
+            menu.setForeground(TEXT);
+            return menu;
+        }
+
+        private void addMenuItem(JMenu menu, String label, Runnable action, String accelerator) {
+            JMenuItem item = new JMenuItem(label);
+            if (accelerator != null) item.setAccelerator(KeyStroke.getKeyStroke(accelerator));
+            item.addActionListener(event -> action.run());
+            menu.add(item);
+        }
+
+        private JMenuItem labMenuItem(String label, int index, String accelerator) {
+            JMenuItem item = new JMenuItem(label);
+            if (accelerator != null) item.setAccelerator(KeyStroke.getKeyStroke(accelerator));
+            item.addActionListener(event -> selectLab(index));
+            return item;
         }
 
         private JPanel buildHeader() {
@@ -513,12 +614,16 @@ public class PasswordSecurityDemo {
 
             JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
             actions.setOpaque(false);
-            JButton help = actionButton("Help", CYAN);
+            JButton start = actionButton("Start here", GREEN);
+            start.setToolTipText("Open the guided demo");
+            start.addActionListener(event -> selectLab(0));
+            JButton help = actionButton("Quick tour", CYAN);
             help.setToolTipText("Explain the labs and the safety boundaries");
             help.addActionListener(event -> showHelp());
             JButton reset = actionButton("Reset all", new Color(125, 143, 173));
             reset.setToolTipText("Return every lab to its classroom sample");
             reset.addActionListener(event -> resetAll());
+            actions.add(start);
             actions.add(help);
             actions.add(reset);
             actions.add(badge);
@@ -528,11 +633,68 @@ public class PasswordSecurityDemo {
             return header;
         }
 
+        private JPanel buildNavigationBar() {
+            JPanel bar = new JPanel(new BorderLayout(12, 0));
+            bar.setBackground(SURFACE);
+            bar.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(1, 0, 1, 0, BORDER),
+                    BorderFactory.createEmptyBorder(8, 26, 8, 26)));
+
+            JLabel path = mutedLabel("LEARNING PATH  •  START HERE  →  UNDERSTAND  →  PROTECT  →  SIMULATE");
+            path.setFont(new Font("Monospaced", Font.BOLD, 11));
+            bar.add(path, BorderLayout.WEST);
+
+            navigationLabel = bodyLabel("1 / 7  •  Guided Demo");
+            navigationLabel.setHorizontalAlignment(SwingConstants.CENTER);
+            navigationLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
+            bar.add(navigationLabel, BorderLayout.CENTER);
+
+            JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+            controls.setOpaque(false);
+            previousLabButton = actionButton("← Previous", new Color(125, 143, 173));
+            nextLabButton = actionButton("Next lab →", CYAN);
+            previousLabButton.setToolTipText("Go to the previous lab");
+            nextLabButton.setToolTipText("Go to the next lab");
+            previousLabButton.addActionListener(event -> previousLab());
+            nextLabButton.addActionListener(event -> nextLab());
+            controls.add(previousLabButton);
+            controls.add(nextLabButton);
+            bar.add(controls, BorderLayout.EAST);
+            return bar;
+        }
+
         private void styleTabs() {
             tabs.setBackground(BACKGROUND);
             tabs.setForeground(TEXT);
             tabs.setFont(new Font("SansSerif", Font.BOLD, 13));
             tabs.setBorder(BorderFactory.createEmptyBorder(0, 18, 0, 18));
+            tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
+        }
+
+        private void selectLab(int index) {
+            if (index >= 0 && index < tabs.getTabCount()) {
+                tabs.setSelectedIndex(index);
+                tabs.requestFocusInWindow();
+            }
+        }
+
+        private void previousLab() {
+            int selected = tabs.getSelectedIndex();
+            if (selected > 0) selectLab(selected - 1);
+        }
+
+        private void nextLab() {
+            int selected = tabs.getSelectedIndex();
+            if (selected < tabs.getTabCount() - 1) selectLab(selected + 1);
+        }
+
+        private void updateNavigationState() {
+            int selected = tabs.getSelectedIndex();
+            if (selected < 0 || navigationLabel == null) return;
+            navigationLabel.setText((selected + 1) + " / " + tabs.getTabCount()
+                    + "  •  " + LAB_NAMES[selected]);
+            previousLabButton.setEnabled(selected > 0);
+            nextLabButton.setEnabled(selected < tabs.getTabCount() - 1);
         }
 
         private JPanel buildFooter() {
@@ -556,16 +718,28 @@ public class PasswordSecurityDemo {
             JLabel description = bodyLabel("Press Start and HashGuard will demonstrate the same ideas in a controlled order: "
                     + "password patterns, bytes, avalanche behavior, salted storage, deliberate work, and a bounded search.");
             description.setVerticalAlignment(SwingConstants.TOP);
-            introBody.add(description, BorderLayout.CENTER);
+            JPanel descriptionBlock = new JPanel();
+            descriptionBlock.setOpaque(false);
+            descriptionBlock.setLayout(new BoxLayout(descriptionBlock, BoxLayout.Y_AXIS));
+            descriptionBlock.add(description);
+            demoNowShowing = mutedLabel("Current focus: press Start guided demo to begin.");
+            demoNowShowing.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
+            descriptionBlock.add(demoNowShowing);
+            introBody.add(descriptionBlock, BorderLayout.CENTER);
             JPanel demoButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
             demoButtons.setOpaque(false);
             demoStart = actionButton("Start guided demo", CYAN);
             demoStop = actionButton("Stop", new Color(125, 143, 173));
+            demoLabButton = actionButton("Open related lab", GREEN);
+            demoLabButton.setToolTipText("Open the lab connected to the current guided-demo step");
+            demoLabButton.setEnabled(false);
             demoStop.setEnabled(false);
             demoStart.addActionListener(event -> startGuidedDemo());
             demoStop.addActionListener(event -> stopGuidedDemo());
+            demoLabButton.addActionListener(event -> selectLab(demoTargetIndex));
             demoButtons.add(demoStart);
             demoButtons.add(demoStop);
+            demoButtons.add(demoLabButton);
             introBody.add(demoButtons, BorderLayout.EAST);
             intro.add(introBody, BorderLayout.CENTER);
             root.add(intro, BorderLayout.NORTH);
@@ -1000,6 +1174,9 @@ public class PasswordSecurityDemo {
             demoLog.setText("Starting guided walkthrough…\n\n");
             demoProgress.setValue(0);
             demoProgress.setString("0 / 6 steps");
+            demoTargetIndex = -1;
+            demoNowShowing.setText("Current focus: preparing the walkthrough…");
+            demoLabButton.setEnabled(false);
             demoStart.setEnabled(false);
             demoStop.setEnabled(true);
 
@@ -1067,6 +1244,7 @@ public class PasswordSecurityDemo {
                     }
                     demoStart.setEnabled(true);
                     demoStop.setEnabled(false);
+                    demoLabButton.setEnabled(demoTargetIndex >= 0);
                 }
             };
             demoWorker.execute();
@@ -1078,6 +1256,16 @@ public class PasswordSecurityDemo {
             demoProgress.setString(update.step() + " / 6 steps");
             demoLog.append(String.format("STEP %d  %s%n%n", update.step(), update.message()));
             demoLog.setCaretPosition(demoLog.getDocument().getLength());
+            updateDemoTarget(update.step());
+        }
+
+        private void updateDemoTarget(int step) {
+            int[] targets = {1, 6, 2, 5, 3, 4};
+            if (step < 1 || step > targets.length) return;
+            demoTargetIndex = targets[step - 1];
+            demoNowShowing.setText("Current focus: " + LAB_NAMES[demoTargetIndex]
+                    + "  •  use “Open related lab” to explore it");
+            demoLabButton.setEnabled(true);
         }
 
         private void stopGuidedDemo() {
@@ -1350,7 +1538,10 @@ public class PasswordSecurityDemo {
             demoProgress.setString("0 / 6 steps");
             demoStart.setEnabled(true);
             demoStop.setEnabled(false);
-            tabs.setSelectedIndex(0);
+            demoTargetIndex = -1;
+            demoNowShowing.setText("Current focus: press Start guided demo to begin.");
+            demoLabButton.setEnabled(false);
+            selectLab(0);
         }
 
         private void runSpeedReset() {
@@ -1365,14 +1556,33 @@ public class PasswordSecurityDemo {
 
         private void showHelp() {
             JOptionPane.showMessageDialog(this,
-                    "HashGuard is a local classroom prototype.\n\n"
-                            + "Strength Lab estimates password characteristics.\n"
-                            + "Hash + Salt shows SHA-256 avalanche behavior and salted PBKDF2.\n"
-                            + "Speed Lab measures fast hashing versus deliberate work.\n"
-                            + "Brute-Force Visualizer only enumerates lowercase samples up to four characters.\n"
-                            + "Verification demonstrates salt + hash comparison.\n"
-                            + "Byte Inspector shows the UTF-8 memory representation.\n\n"
-                            + "Do not enter a real password. Nothing is sent over the network.",
+                    "Start with Guided Demo for a six-step presentation walkthrough.\n\n"
+                            + "Use Navigate to move through the learning path:\n"
+                            + "• Understand the data: Strength Lab and Byte Inspector\n"
+                            + "• Protect passwords: Hash + Salt and Verification\n"
+                            + "• Measure & simulate: Speed Lab and Brute-Force Visualizer\n\n"
+                            + "You can also use Previous lab / Next lab, or Ctrl+1 through Ctrl+7.\n\n"
+                            + "HashGuard is a local classroom prototype. Do not enter a real password.",
+                    "HashGuard quick tour", JOptionPane.INFORMATION_MESSAGE);
+        }
+
+        private void showSafety() {
+            JOptionPane.showMessageDialog(this,
+                    "Safety boundaries\n\n"
+                            + "• Use classroom samples only.\n"
+                            + "• Nothing is sent over the network.\n"
+                            + "• The brute-force visualizer accepts only lowercase samples up to four characters.\n"
+                            + "• It does not attack accounts, websites, files, or saved passwords.\n"
+                            + "• The displayed hashing values are for learning, not production password storage.",
+                    "HashGuard safety", JOptionPane.WARNING_MESSAGE);
+        }
+
+        private void showAbout() {
+            JOptionPane.showMessageDialog(this,
+                    "HashGuard\nPassword security, made visible\n\n"
+                            + "An educational Java Swing prototype connecting cybersecurity concepts to\n"
+                            + "bytes, hashing, salts, algorithm cost, and bounded search.\n\n"
+                            + "Built for a computer-organization final project demonstration.",
                     "About HashGuard", JOptionPane.INFORMATION_MESSAGE);
         }
     }
