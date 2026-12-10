@@ -26,11 +26,12 @@ public class PasswordSecurityDemo {
                 case "2" -> demonstrateHashing();
                 case "3" -> demonstrateSalting();
                 case "4" -> demonstrateSlowHashing();
-                case "5" -> {
+                case "5" -> demonstrateBruteForce();
+                case "6" -> {
                     System.out.println("Thanks for trying HashGuard!");
                     return;
                 }
-                default -> System.out.println("Please choose an option from 1 to 5.");
+                default -> System.out.println("Please choose an option from 1 to 6.");
             }
             System.out.println();
         }
@@ -44,7 +45,8 @@ public class PasswordSecurityDemo {
         System.out.println("2. Demonstrate SHA-256 hashing");
         System.out.println("3. Demonstrate salting");
         System.out.println("4. Compare fast and slow hashing");
-        System.out.println("5. Exit");
+        System.out.println("5. Visualize a safe brute-force search");
+        System.out.println("6. Exit");
         System.out.print("Choose an option: ");
     }
 
@@ -126,7 +128,6 @@ public class PasswordSecurityDemo {
         int shaAttempts = 10_000;
         int pbkdfAttempts = 3;
 
-        // Warm up the JVM so the comparison is less affected by startup costs.
         hash(passwordBytes);
         pbkdf2(password, salt, iterations);
 
@@ -169,6 +170,64 @@ public class PasswordSecurityDemo {
         System.out.println("Hash with B:   " + hex(hash(concat(saltB, passwordBytes))));
         System.out.println("------------------------------------");
         System.out.println("Salts make identical passwords produce different stored hashes.");
+    }
+
+    private static void demonstrateBruteForce() {
+        System.out.println("\n------ Safe Brute-Force Visualization ------");
+        System.out.println("This classroom demo only tests lowercase sample passwords up to 4 characters.");
+        System.out.println("It does not access accounts, websites, files, or saved passwords.");
+        System.out.print("Enter a lowercase sample target (1-4 letters): ");
+        String target = INPUT.nextLine();
+
+        if (!target.matches("[a-z]{1,4}")) {
+            System.out.println("Canceled: use only 1-4 lowercase letters.");
+            return;
+        }
+
+        long totalCandidates = 0;
+        for (int length = 1; length <= target.length(); length++) {
+            totalCandidates += power(26, length);
+        }
+
+        long[] attempts = {0};
+        long start = System.nanoTime();
+        boolean found = searchCandidates(new StringBuilder(), target, attempts);
+        long elapsedNanos = System.nanoTime() - start;
+        double elapsedMillis = elapsedNanos / 1_000_000.0;
+
+        System.out.println("\nTarget length:       " + target.length());
+        System.out.println("Possible candidates: " + formatNumber(totalCandidates));
+        System.out.println("Attempts performed:  " + formatNumber(attempts[0]));
+        System.out.printf("Elapsed time:         %.3f ms%n", elapsedMillis);
+        if (elapsedNanos > 0) {
+            System.out.printf("Search rate:          %.0f attempts/second%n",
+                    attempts[0] * 1_000_000_000.0 / elapsedNanos);
+        }
+        System.out.println("Result:               " + (found ? "Target found." : "Target not found."));
+        System.out.println("--------------------------------------------");
+        System.out.println("Real passwords are much harder to search because they are longer and use larger character sets.");
+    }
+
+    private static boolean searchCandidates(StringBuilder candidate, String target, long[] attempts) {
+        if (candidate.length() > target.length()) return false;
+        if (candidate.length() > 0) {
+            attempts[0]++;
+            if (candidate.toString().equals(target)) return true;
+        }
+
+        if (candidate.length() == target.length()) return false;
+        for (char letter = 'a'; letter <= 'z'; letter++) {
+            candidate.append(letter);
+            if (searchCandidates(candidate, target, attempts)) return true;
+            candidate.deleteCharAt(candidate.length() - 1);
+        }
+        return false;
+    }
+
+    private static long power(int base, int exponent) {
+        long result = 1;
+        for (int i = 0; i < exponent; i++) result *= base;
+        return result;
     }
 
     private static String readSamplePassword() {
