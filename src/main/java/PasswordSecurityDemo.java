@@ -1,37 +1,50 @@
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Scanner;
 
 /**
- * HashGuard prototype: a focused password-strength demonstrator.
- * This version is intentionally limited to local educational analysis.
+ * HashGuard: an educational password-security demonstrator.
+ * Never enter a real password into this classroom prototype.
  */
 public class PasswordSecurityDemo {
     private static final Scanner INPUT = new Scanner(System.in);
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     public static void main(String[] args) {
-        System.out.println("========================================");
-        System.out.println("          HASHGUARD PROTOTYPE");
-        System.out.println("       Password Strength Checker");
-        System.out.println("========================================");
-        System.out.println("Enter a sample password to see how it scores.");
-        System.out.println("Do not enter a real password.\n");
-
         while (true) {
-            System.out.println("Stronger passwords typically have:");
-            System.out.println("• 8 or more characters");
-            System.out.println("• Uppercase and lowercase letters");
-            System.out.println("• Numbers and special characters\n");
-            System.out.print("Password (or type 'exit'): ");
-            String password = INPUT.nextLine();
-            if (password.equalsIgnoreCase("exit")) {
-                System.out.println("Thanks for trying HashGuard!");
-                break;
+            printMenu();
+            String choice = INPUT.nextLine().trim();
+
+            switch (choice) {
+                case "1" -> analyzePassword();
+                case "2" -> demonstrateHashing();
+                case "3" -> demonstrateSalting();
+                case "4" -> {
+                    System.out.println("Thanks for trying HashGuard!");
+                    return;
+                }
+                default -> System.out.println("Please choose an option from 1 to 4.");
             }
-            analyze(password);
             System.out.println();
         }
     }
 
-    private static void analyze(String password) {
+    private static void printMenu() {
+        System.out.println("========================================");
+        System.out.println("          HASHGUARD PROTOTYPE");
+        System.out.println("========================================");
+        System.out.println("1. Check password strength");
+        System.out.println("2. Demonstrate SHA-256 hashing");
+        System.out.println("3. Demonstrate salting");
+        System.out.println("4. Exit");
+        System.out.print("Choose an option: ");
+    }
+
+    private static void analyzePassword() {
+        String password = readSamplePassword();
         int score = 0;
         StringBuilder feedback = new StringBuilder();
 
@@ -86,6 +99,42 @@ public class PasswordSecurityDemo {
         System.out.println("Note: This is an educational estimate, not a guarantee of security.");
     }
 
+    private static void demonstrateHashing() {
+        String password = readSamplePassword();
+        byte[] original = password.getBytes(StandardCharsets.UTF_8);
+        byte[] changed = (password + "!").getBytes(StandardCharsets.UTF_8);
+
+        System.out.println("\n---------- SHA-256 Demo ----------");
+        System.out.println("Original password bytes: " + hex(original));
+        System.out.println("SHA-256 hash:             " + hex(hash(original)));
+        System.out.println("\nChanging one character produces a very different hash:");
+        System.out.println("Changed input hash:       " + hex(hash(changed)));
+        System.out.println("----------------------------------");
+        System.out.println("A hash is designed to be one-way and difficult to reverse.");
+    }
+
+    private static void demonstrateSalting() {
+        String password = readSamplePassword();
+        byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
+        byte[] saltA = randomSalt();
+        byte[] saltB = randomSalt();
+
+        System.out.println("\n----------- Salting Demo -----------");
+        System.out.println("Unsalted hash: " + hex(hash(passwordBytes)));
+        System.out.println("Salt A:        " + hex(saltA));
+        System.out.println("Hash with A:   " + hex(hash(concat(saltA, passwordBytes))));
+        System.out.println("\nSame password, different salt:");
+        System.out.println("Salt B:        " + hex(saltB));
+        System.out.println("Hash with B:   " + hex(hash(concat(saltB, passwordBytes))));
+        System.out.println("------------------------------------");
+        System.out.println("Salts make identical passwords produce different stored hashes.");
+    }
+
+    private static String readSamplePassword() {
+        System.out.print("Enter a sample password (do not use a real one): ");
+        return INPUT.nextLine();
+    }
+
     private static long searchSpace(String password) {
         int characterSetSize = 0;
         if (password.matches(".*[a-z].*")) characterSetSize += 26;
@@ -101,5 +150,31 @@ public class PasswordSecurityDemo {
     private static String formatNumber(long number) {
         if (number == Long.MAX_VALUE) return "more than 9 quintillion";
         return String.format("%,d", number);
+    }
+
+    private static byte[] hash(byte[] input) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(input);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    private static byte[] randomSalt() {
+        byte[] salt = new byte[16];
+        RANDOM.nextBytes(salt);
+        return salt;
+    }
+
+    private static byte[] concat(byte[] first, byte[] second) {
+        byte[] combined = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, combined, first.length, second.length);
+        return combined;
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder result = new StringBuilder();
+        for (byte value : bytes) result.append(String.format("%02x", value & 0xff));
+        return result.toString();
     }
 }
