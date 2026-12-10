@@ -4,11 +4,11 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GraphicsEnvironment;
 import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
-import java.awt.GraphicsEnvironment;
 import java.awt.RenderingHints;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -34,6 +34,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JOptionPane;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -46,6 +47,7 @@ import javax.swing.event.DocumentListener;
  */
 public class PasswordSecurityDemo {
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int PBKDF2_ITERATIONS = 120_000;
 
     private static final Color BACKGROUND = new Color(10, 16, 30);
     private static final Color SURFACE = new Color(20, 30, 49);
@@ -65,11 +67,17 @@ public class PasswordSecurityDemo {
             runCli();
             return;
         }
+        if (args.length > 0 && "--self-test".equalsIgnoreCase(args[0])) {
+            runSelfTest();
+            return;
+        }
+
         if (GraphicsEnvironment.isHeadless()) {
             System.out.println("HashGuard GUI needs a desktop display. Run this on a computer with Java Swing support.");
             System.out.println("For a launch check in a terminal, use '--cli'.");
             return;
         }
+
         SwingUtilities.invokeLater(() -> {
             HashGuardFrame frame = new HashGuardFrame();
             frame.setVisible(true);
@@ -82,12 +90,40 @@ public class PasswordSecurityDemo {
         System.out.println("Use '--cli' only to confirm the Java source launches in terminal mode.");
     }
 
+    private static void runSelfTest() {
+        PasswordReport weak = analyzePassword("password123");
+        PasswordReport strong = analyzePassword("Orbit7!Sky");
+        require(weak.score() < strong.score(), "password pattern scoring");
+        require(weak.feedback().stream().anyMatch(message -> message.contains("common")),
+                "common-pattern feedback");
+        require(strong.entropyBits() > 30, "entropy estimate");
+        require("a".equals(candidateForAttempt(1)), "first brute-force candidate");
+        require("z".equals(candidateForAttempt(26)), "last one-character candidate");
+        require("aa".equals(candidateForAttempt(27)), "first two-character candidate");
+        require("zzzz".equals(candidateForAttempt(totalCandidates(4))), "last four-character candidate");
+
+        byte[] salt = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        byte[] first = pbkdf2("demo", salt, 1_000);
+        byte[] second = pbkdf2("demo", salt, 1_000);
+        require(MessageDigest.isEqual(first, second), "repeatable PBKDF2 result");
+        require(!MessageDigest.isEqual(first, pbkdf2("different", salt, 1_000)),
+                "different password produces different PBKDF2 result");
+        require("c3a9".equals(hex("é".getBytes(StandardCharsets.UTF_8))), "UTF-8 encoding");
+        System.out.println("HashGuard self-test passed.");
+    }
+
+    private static void require(boolean condition, String description) {
+        if (!condition) throw new AssertionError("Self-test failed: " + description);
+    }
+
     private static PasswordReport analyzePassword(String password) {
         int score = 0;
         List<String> feedback = new ArrayList<>();
+
         if (password.length() >= 12) score += 2;
         else if (password.length() >= 8) score++;
         else feedback.add("Use at least 8 characters; 12 or more is better.");
+
         if (password.matches(".*[a-z].*")) score++;
         else feedback.add("Add lowercase letters.");
         if (password.matches(".*[A-Z].*")) score++;
@@ -96,12 +132,27 @@ public class PasswordSecurityDemo {
         else feedback.add("Add numbers.");
         if (password.matches(".*[^a-zA-Z0-9].*")) score++;
         else feedback.add("Add a special character.");
+
         String lowercase = password.toLowerCase();
-        if (lowercase.contains("password") || lowercase.contains("qwerty")
-                || lowercase.contains("1234")) {
-            score = Math.max(0, score - 2);
-            feedback.add("Avoid common words and predictable sequences.");
+        int patternPenalty = 0;
+        if (containsCommonPattern(lowercase)) {
+            patternPenalty++;
+            feedback.add("Avoid common words, names, and predictable sequences.");
         }
+        if (hasRepeatedCharacters(password)) {
+            patternPenalty++;
+            feedback.add("Avoid repeating the same character several times.");
+        }
+        if (hasSequentialRun(lowercase)) {
+            patternPenalty++;
+            feedback.add("Avoid alphabetic or numeric runs such as abc or 123.");
+        }
+        if (hasRepeatedBlock(lowercase)) {
+            patternPenalty++;
+            feedback.add("Avoid repeating a word or block inside the password.");
+        }
+        score = Math.max(0, score - Math.min(2, patternPenalty));
+
         String rating;
         Color color;
         if (score <= 2) {
@@ -114,10 +165,58 @@ public class PasswordSecurityDemo {
             rating = "STRONG";
             color = GREEN;
         }
+
         int characterSetSize = characterSetSize(password);
         long searchSpace = searchSpace(password, characterSetSize);
+        double entropyBits = password.isEmpty()
+                ? 0.0
+                : password.length() * (Math.log(characterSetSize) / Math.log(2));
         return new PasswordReport(password.length(), score, rating, color,
-                characterSetSize, searchSpace, feedback);
+                characterSetSize, searchSpace, entropyBits, feedback);
+    }
+
+    private static boolean containsCommonPattern(String password) {
+        String[] patterns = {"password", "qwerty", "letmein", "welcome", "admin", "iloveyou",
+                "monkey", "dragon", "football", "baseball", "secret", "changeme", "1234", "abcd"};
+        for (String pattern : patterns) {
+            if (password.contains(pattern)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasRepeatedCharacters(String password) {
+        int run = 1;
+        for (int index = 1; index < password.length(); index++) {
+            if (password.charAt(index) == password.charAt(index - 1)) {
+                run++;
+                if (run >= 3) return true;
+            } else {
+                run = 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasSequentialRun(String password) {
+        for (int index = 0; index + 2 < password.length(); index++) {
+            int first = password.charAt(index);
+            int second = password.charAt(index + 1);
+            int third = password.charAt(index + 2);
+            if ((second == first + 1 && third == second + 1)
+                    || (second == first - 1 && third == second - 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasRepeatedBlock(String password) {
+        for (int blockLength = 2; blockLength <= password.length() / 2; blockLength++) {
+            for (int start = 0; start + blockLength * 2 <= password.length(); start++) {
+                String first = password.substring(start, start + blockLength);
+                String second = password.substring(start + blockLength, start + blockLength * 2);
+                if (first.equals(second)) return true;
+            }
+        }
+        return false;
     }
 
     private static int characterSetSize(String password) {
@@ -200,6 +299,7 @@ public class PasswordSecurityDemo {
             length++;
             lengthCount *= 26;
         }
+
         long value = remaining - 1;
         char[] candidate = new char[length];
         for (int index = length - 1; index >= 0; index--) {
@@ -281,6 +381,7 @@ public class PasswordSecurityDemo {
         button.setFocusPainted(false);
         button.setBorder(BorderFactory.createEmptyBorder(10, 16, 10, 16));
         button.setOpaque(true);
+        button.setToolTipText(text);
         return button;
     }
 
@@ -303,19 +404,27 @@ public class PasswordSecurityDemo {
         return new String(field.getPassword());
     }
 
+    private static String binary(int value) {
+        return String.format("%8s", Integer.toBinaryString(value & 0xff)).replace(' ', '0');
+    }
+
     private static class HashGuardFrame extends JFrame {
         private final JTabbedPane tabs = new JTabbedPane();
+
         private JPasswordField strengthInput;
         private JLabel strengthRating;
         private JLabel strengthScore;
         private JLabel strengthSearch;
+        private JLabel strengthEntropy;
         private JLabel strengthFeedback;
         private StrengthMeter strengthMeter;
         private SearchSpaceChart searchSpaceChart;
+
         private JPasswordField hashInput;
         private JTextArea hashOutput;
         private JTextArea saltOutput;
         private HashGraphic hashGraphic;
+
         private JPasswordField speedInput;
         private JLabel speedStatus;
         private JLabel shaTimeLabel;
@@ -323,6 +432,8 @@ public class PasswordSecurityDemo {
         private JLabel slowdownLabel;
         private ComparisonChart comparisonChart;
         private JButton speedButton;
+        private SwingWorker<SpeedResult, Void> speedWorker;
+
         private JTextField bruteInput;
         private JLabel bruteStatus;
         private JLabel bruteCandidate;
@@ -335,20 +446,42 @@ public class PasswordSecurityDemo {
         private SwingWorker<BruteResult, BruteProgress> bruteWorker;
         private long bruteStartNanos;
 
+        private JPasswordField verifyCreateInput;
+        private JPasswordField verifyConfirmInput;
+        private JPasswordField verifyCandidateInput;
+        private JLabel verifyStatus;
+        private JTextArea verifyOutput;
+        private byte[] verificationSalt;
+        private byte[] verificationHash;
+
+        private JPasswordField byteInput;
+        private JTextArea byteOutput;
+        private ByteGraphic byteGraphic;
+
+        private JTextArea demoLog;
+        private JProgressBar demoProgress;
+        private JButton demoStart;
+        private JButton demoStop;
+        private SwingWorker<Void, DemoUpdate> demoWorker;
+
         HashGuardFrame() {
             super("HashGuard | Password Security Lab");
             setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            setMinimumSize(new Dimension(980, 680));
-            setSize(1160, 780);
+            setMinimumSize(new Dimension(1080, 720));
+            setSize(1280, 840);
             setLocationRelativeTo(null);
             getContentPane().setBackground(BACKGROUND);
             setLayout(new BorderLayout());
+
             add(buildHeader(), BorderLayout.NORTH);
             styleTabs();
+            tabs.addTab("Guided Demo", buildGuidedDemoTab());
             tabs.addTab("Strength Lab", buildStrengthTab());
             tabs.addTab("Hash + Salt", buildHashTab());
             tabs.addTab("Speed Lab", buildSpeedTab());
             tabs.addTab("Brute-Force Visualizer", buildBruteForceTab());
+            tabs.addTab("Verification", buildVerificationTab());
+            tabs.addTab("Byte Inspector", buildByteInspectorTab());
             add(tabs, BorderLayout.CENTER);
             add(buildFooter(), BorderLayout.SOUTH);
         }
@@ -357,6 +490,7 @@ public class PasswordSecurityDemo {
             JPanel header = new JPanel(new BorderLayout());
             header.setBackground(BACKGROUND);
             header.setBorder(BorderFactory.createEmptyBorder(22, 26, 14, 26));
+
             JPanel titleBlock = new JPanel();
             titleBlock.setOpaque(false);
             titleBlock.setLayout(new BoxLayout(titleBlock, BoxLayout.Y_AXIS));
@@ -369,14 +503,28 @@ public class PasswordSecurityDemo {
             titleBlock.add(title);
             titleBlock.add(Box.createVerticalStrut(3));
             titleBlock.add(subtitle);
+
             JLabel badge = new JLabel("  LOCAL CLASSROOM DEMO  ");
             badge.setForeground(GREEN);
             badge.setFont(new Font("Monospaced", Font.BOLD, 12));
             badge.setBorder(BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(new Color(34, 120, 98)),
                     BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            actions.setOpaque(false);
+            JButton help = actionButton("Help", CYAN);
+            help.setToolTipText("Explain the labs and the safety boundaries");
+            help.addActionListener(event -> showHelp());
+            JButton reset = actionButton("Reset all", new Color(125, 143, 173));
+            reset.setToolTipText("Return every lab to its classroom sample");
+            reset.addActionListener(event -> resetAll());
+            actions.add(help);
+            actions.add(reset);
+            actions.add(badge);
+
             header.add(titleBlock, BorderLayout.WEST);
-            header.add(badge, BorderLayout.EAST);
+            header.add(actions, BorderLayout.EAST);
             return header;
         }
 
@@ -396,15 +544,187 @@ public class PasswordSecurityDemo {
             return footer;
         }
 
+        private JPanel buildGuidedDemoTab() {
+            JPanel root = new JPanel(new BorderLayout(16, 16));
+            root.setBackground(BACKGROUND);
+            root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
+            JPanel intro = titledCard("GUIDED PRESENTATION MODE",
+                    "A repeatable six-step walkthrough for a class demo or project teaser.");
+            JPanel introBody = new JPanel(new BorderLayout(12, 0));
+            introBody.setOpaque(false);
+            JLabel description = bodyLabel("Press Start and HashGuard will demonstrate the same ideas in a controlled order: "
+                    + "password patterns, bytes, avalanche behavior, salted storage, deliberate work, and a bounded search.");
+            description.setVerticalAlignment(SwingConstants.TOP);
+            introBody.add(description, BorderLayout.CENTER);
+            JPanel demoButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            demoButtons.setOpaque(false);
+            demoStart = actionButton("Start guided demo", CYAN);
+            demoStop = actionButton("Stop", new Color(125, 143, 173));
+            demoStop.setEnabled(false);
+            demoStart.addActionListener(event -> startGuidedDemo());
+            demoStop.addActionListener(event -> stopGuidedDemo());
+            demoButtons.add(demoStart);
+            demoButtons.add(demoStop);
+            introBody.add(demoButtons, BorderLayout.EAST);
+            intro.add(introBody, BorderLayout.CENTER);
+            root.add(intro, BorderLayout.NORTH);
+
+            JPanel logCard = titledCard("LIVE WALKTHROUGH", "Every line explains what the audience should notice.");
+            demoLog = outputArea();
+            demoLog.setText("Ready. Start the guided demo when you are presenting.\n");
+            demoProgress = new JProgressBar(0, 100);
+            demoProgress.setStringPainted(true);
+            demoProgress.setString("0 / 6 steps");
+            demoProgress.setForeground(CYAN);
+            demoProgress.setBackground(new Color(12, 19, 34));
+            demoProgress.setBorder(BorderFactory.createLineBorder(BORDER));
+            JPanel logBody = new JPanel(new BorderLayout(0, 12));
+            logBody.setOpaque(false);
+            logBody.add(new JScrollPane(demoLog), BorderLayout.CENTER);
+            logBody.add(demoProgress, BorderLayout.SOUTH);
+            logCard.add(logBody, BorderLayout.CENTER);
+
+            JPanel notes = titledCard("PRESENTATION CUES", "Use these moments to connect the interface to the computer-organization concepts.");
+            JTextArea cueText = outputArea();
+            cueText.setFont(BODY_FONT);
+            cueText.setText("1. Point out that the same input becomes UTF-8 bytes in memory.\n\n"
+                    + "2. Show that SHA-256 always emits a fixed-size digest, but a tiny input change changes many positions.\n\n"
+                    + "3. Explain that salts prevent identical passwords from sharing identical stored values.\n\n"
+                    + "4. Compare a fast integrity hash with a deliberately expensive password-storage function.\n\n"
+                    + "5. Emphasize that the brute-force tab is a local, lowercase-only toy visualization.");
+            notes.add(new JScrollPane(cueText), BorderLayout.CENTER);
+
+            JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
+            lower.setOpaque(false);
+            lower.add(logCard);
+            lower.add(notes);
+            root.add(lower, BorderLayout.CENTER);
+            return root;
+        }
+
+        private JPanel buildVerificationTab() {
+            JPanel root = new JPanel(new BorderLayout(16, 16));
+            root.setBackground(BACKGROUND);
+            root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
+            JPanel formCard = titledCard("PASSWORD VERIFICATION LAB",
+                    "Create a salted PBKDF2 record, then verify a candidate without storing the plaintext.");
+            JPanel form = new JPanel(new GridLayout(4, 2, 10, 10));
+            form.setOpaque(false);
+            form.add(mutedLabel("New sample password"));
+            verifyCreateInput = new JPasswordField("DemoPass7!");
+            styleTextField(verifyCreateInput);
+            verifyCreateInput.setToolTipText("Classroom sample only; do not use a real password");
+            form.add(verifyCreateInput);
+            form.add(mutedLabel("Confirm sample password"));
+            verifyConfirmInput = new JPasswordField("DemoPass7!");
+            styleTextField(verifyConfirmInput);
+            form.add(verifyConfirmInput);
+            form.add(mutedLabel("Candidate to verify"));
+            verifyCandidateInput = new JPasswordField("DemoPass7!");
+            styleTextField(verifyCandidateInput);
+            form.add(verifyCandidateInput);
+            form.add(mutedLabel("Actions"));
+            JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+            buttons.setOpaque(false);
+            JButton create = actionButton("Create record", GREEN);
+            JButton verify = actionButton("Verify candidate", CYAN);
+            JButton clear = actionButton("Clear", new Color(125, 143, 173));
+            create.addActionListener(event -> createVerificationRecord());
+            verify.addActionListener(event -> verifyPassword());
+            clear.addActionListener(event -> resetVerification());
+            buttons.add(create);
+            buttons.add(verify);
+            buttons.add(clear);
+            form.add(buttons);
+            formCard.add(form, BorderLayout.CENTER);
+            root.add(formCard, BorderLayout.NORTH);
+
+            JPanel recordCard = titledCard("IN-MEMORY STORED RECORD", "Only the random salt and derived hash are shown; the sample plaintext is not written to the record.");
+            JPanel recordBody = new JPanel(new BorderLayout(0, 12));
+            recordBody.setOpaque(false);
+            verifyStatus = bodyLabel("No record yet. Create one to begin.");
+            verifyStatus.setForeground(MUTED);
+            recordBody.add(verifyStatus, BorderLayout.NORTH);
+            verifyOutput = outputArea();
+            verifyOutput.setText("No stored record yet.\n");
+            recordBody.add(new JScrollPane(verifyOutput), BorderLayout.CENTER);
+            recordCard.add(recordBody, BorderLayout.CENTER);
+
+            JPanel explanation = titledCard("WHY THIS MATTERS", "Verification recomputes the same derived value and compares bytes.");
+            JTextArea explanationText = outputArea();
+            explanationText.setFont(BODY_FONT);
+            explanationText.setText("A real application stores:\n\n"
+                    + "• a random salt\n"
+                    + "• the derived password hash\n"
+                    + "• the algorithm and cost settings\n\n"
+                    + "When a user signs in, the server hashes the candidate with the stored salt and compares the results. "
+                    + "The plaintext password should never be needed after record creation.");
+            explanation.add(new JScrollPane(explanationText), BorderLayout.CENTER);
+
+            JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
+            lower.setOpaque(false);
+            lower.add(recordCard);
+            lower.add(explanation);
+            root.add(lower, BorderLayout.CENTER);
+            return root;
+        }
+
+        private JPanel buildByteInspectorTab() {
+            JPanel root = new JPanel(new BorderLayout(16, 16));
+            root.setBackground(BACKGROUND);
+            root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
+            JPanel inputCard = titledCard("BYTE-LEVEL INSPECTOR",
+                    "Follow a sample string from text into UTF-8 bytes, hexadecimal, and binary.");
+            JPanel inputRow = new JPanel(new BorderLayout(10, 0));
+            inputRow.setOpaque(false);
+            byteInput = new JPasswordField("Orbit7!Sky");
+            styleTextField(byteInput);
+            byteInput.setToolTipText("Type a sample; the byte map updates live");
+            JCheckBox show = new JCheckBox("Show sample");
+            styleCheckBox(show);
+            show.addActionListener(event -> byteInput.setEchoChar(show.isSelected() ? (char) 0 : '•'));
+            JButton inspect = actionButton("Inspect bytes", CYAN);
+            inspect.addActionListener(event -> updateBytes());
+            JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            controls.setOpaque(false);
+            controls.add(show);
+            controls.add(inspect);
+            inputRow.add(byteInput, BorderLayout.CENTER);
+            inputRow.add(controls, BorderLayout.EAST);
+            inputCard.add(inputRow, BorderLayout.CENTER);
+            root.add(inputCard, BorderLayout.NORTH);
+
+            JPanel tableCard = titledCard("MEMORY VIEW", "Each row is one byte; non-ASCII characters may occupy multiple UTF-8 bytes.");
+            byteOutput = outputArea();
+            tableCard.add(new JScrollPane(byteOutput), BorderLayout.CENTER);
+            JPanel graphicCard = titledCard("BYTE MAP", "The graphic makes the fixed-width byte representation visible at a glance.");
+            byteGraphic = new ByteGraphic();
+            graphicCard.add(byteGraphic, BorderLayout.CENTER);
+            JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
+            lower.setOpaque(false);
+            lower.add(tableCard);
+            lower.add(graphicCard);
+            root.add(lower, BorderLayout.CENTER);
+
+            addDocumentListener(byteInput, this::updateBytes);
+            updateBytes();
+            return root;
+        }
+
         private JPanel buildStrengthTab() {
             JPanel root = new JPanel(new BorderLayout(16, 16));
             root.setBackground(BACKGROUND);
             root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
             JPanel inputCard = titledCard("PASSWORD CHECKER", "Type a sample password and see the analysis update live.");
             JPanel inputRow = new JPanel(new BorderLayout(10, 0));
             inputRow.setOpaque(false);
             strengthInput = new JPasswordField("Orbit7!Sky");
             styleTextField(strengthInput);
+            strengthInput.setToolTipText("Type a classroom sample; feedback updates as you type");
             JCheckBox show = new JCheckBox("Show sample");
             styleCheckBox(show);
             show.addActionListener(event -> strengthInput.setEchoChar(show.isSelected() ? (char) 0 : '•'));
@@ -412,8 +732,10 @@ public class PasswordSecurityDemo {
             inputRow.add(show, BorderLayout.EAST);
             inputCard.add(inputRow, BorderLayout.CENTER);
             root.add(inputCard, BorderLayout.NORTH);
+
             JPanel content = new JPanel(new GridLayout(1, 2, 16, 0));
             content.setOpaque(false);
+
             JPanel scoreCard = titledCard("STRENGTH SIGNAL", "A quick visual estimate based on common password characteristics.");
             JPanel scoreBody = new JPanel();
             scoreBody.setOpaque(false);
@@ -429,6 +751,8 @@ public class PasswordSecurityDemo {
             strengthMeter.setMaximumSize(new Dimension(Integer.MAX_VALUE, 80));
             strengthSearch = bodyLabel("Search space: calculating...");
             strengthSearch.setAlignmentX(LEFT_ALIGNMENT);
+            strengthEntropy = mutedLabel("Estimated entropy: calculating...");
+            strengthEntropy.setAlignmentX(LEFT_ALIGNMENT);
             scoreBody.add(Box.createVerticalStrut(8));
             scoreBody.add(strengthRating);
             scoreBody.add(Box.createVerticalStrut(2));
@@ -437,11 +761,14 @@ public class PasswordSecurityDemo {
             scoreBody.add(strengthMeter);
             scoreBody.add(Box.createVerticalStrut(14));
             scoreBody.add(strengthSearch);
+            scoreBody.add(Box.createVerticalStrut(4));
+            scoreBody.add(strengthEntropy);
             scoreBody.add(Box.createVerticalStrut(10));
             searchSpaceChart = new SearchSpaceChart();
             searchSpaceChart.setPreferredSize(new Dimension(300, 145));
             scoreBody.add(searchSpaceChart);
             scoreCard.add(scoreBody, BorderLayout.CENTER);
+
             JPanel feedbackCard = titledCard("WHAT TO IMPROVE", "The app explains the score instead of just assigning a label.");
             JPanel feedbackBody = new JPanel(new BorderLayout(0, 12));
             feedbackBody.setOpaque(false);
@@ -450,16 +777,18 @@ public class PasswordSecurityDemo {
             feedbackBody.add(strengthFeedback, BorderLayout.NORTH);
             JTextArea tips = outputArea();
             tips.setFont(BODY_FONT);
-            tips.setText("GOOD PASSWORD HABITS\\n\\n"
-                    + "• Prefer a long passphrase over a short complicated word.\\n"
-                    + "• Avoid names, dates, repeated characters, and common patterns.\\n"
-                    + "• Never reuse an important password.\\n\\n"
+            tips.setText("GOOD PASSWORD HABITS\n\n"
+                    + "• Prefer a long passphrase over a short complicated word.\n"
+                    + "• Avoid names, dates, repeated characters, and common patterns.\n"
+                    + "• Never reuse an important password.\n\n"
                     + "This checker is an educational estimate, not a security guarantee.");
             feedbackBody.add(new JScrollPane(tips), BorderLayout.CENTER);
             feedbackCard.add(feedbackBody, BorderLayout.CENTER);
+
             content.add(scoreCard);
             content.add(feedbackCard);
             root.add(content, BorderLayout.CENTER);
+
             addDocumentListener(strengthInput, this::updateStrength);
             updateStrength();
             return root;
@@ -469,17 +798,20 @@ public class PasswordSecurityDemo {
             JPanel root = new JPanel(new BorderLayout(16, 16));
             root.setBackground(BACKGROUND);
             root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
             JPanel inputCard = titledCard("HASH TRANSFORMATION", "See how one small input change creates a completely different digest.");
             JPanel inputRow = new JPanel(new BorderLayout(10, 0));
             inputRow.setOpaque(false);
             hashInput = new JPasswordField("Orbit7!Sky");
             styleTextField(hashInput);
+            hashInput.setToolTipText("Use a sample password only; this value stays local");
             JButton hashButton = actionButton("Generate SHA-256", CYAN);
             hashButton.addActionListener(event -> updateHash());
             inputRow.add(hashInput, BorderLayout.CENTER);
             inputRow.add(hashButton, BorderLayout.EAST);
             inputCard.add(inputRow, BorderLayout.CENTER);
             root.add(inputCard, BorderLayout.NORTH);
+
             JPanel hashCard = titledCard("AVALANCHE EFFECT", "The digest has a fixed length even when the input changes.");
             JPanel hashContent = new JPanel(new GridLayout(1, 2, 14, 0));
             hashContent.setOpaque(false);
@@ -488,6 +820,7 @@ public class PasswordSecurityDemo {
             hashContent.add(new JScrollPane(hashOutput));
             hashContent.add(hashGraphic);
             hashCard.add(hashContent, BorderLayout.CENTER);
+
             JPanel saltCard = titledCard("SALTED STORAGE", "A random salt makes the same password produce different stored values.");
             JPanel saltContent = new JPanel(new BorderLayout(10, 0));
             saltContent.setOpaque(false);
@@ -497,6 +830,7 @@ public class PasswordSecurityDemo {
             saltContent.add(new JScrollPane(saltOutput), BorderLayout.CENTER);
             saltContent.add(saltButton, BorderLayout.SOUTH);
             saltCard.add(saltContent, BorderLayout.CENTER);
+
             JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
             lower.setOpaque(false);
             lower.add(hashCard);
@@ -511,17 +845,20 @@ public class PasswordSecurityDemo {
             JPanel root = new JPanel(new BorderLayout(16, 16));
             root.setBackground(BACKGROUND);
             root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
             JPanel inputCard = titledCard("HASHING SPEED LAB", "Fast hashes are useful for integrity checks; password storage needs deliberate work.");
             JPanel inputRow = new JPanel(new BorderLayout(10, 0));
             inputRow.setOpaque(false);
             speedInput = new JPasswordField("Orbit7!Sky");
             styleTextField(speedInput);
+            speedInput.setToolTipText("The benchmark runs locally on this machine");
             speedButton = actionButton("Run comparison", YELLOW);
             speedButton.addActionListener(event -> runSpeedComparison());
             inputRow.add(speedInput, BorderLayout.CENTER);
             inputRow.add(speedButton, BorderLayout.EAST);
             inputCard.add(inputRow, BorderLayout.CENTER);
             root.add(inputCard, BorderLayout.NORTH);
+
             JPanel statsCard = titledCard("MEASURED ON THIS MACHINE", "The exact numbers will change with hardware and system load.");
             JPanel stats = new JPanel(new GridLayout(3, 2, 10, 10));
             stats.setOpaque(false);
@@ -536,14 +873,17 @@ public class PasswordSecurityDemo {
             slowdownLabel.setForeground(YELLOW);
             stats.add(slowdownLabel);
             statsCard.add(stats, BorderLayout.CENTER);
+
             JPanel chartCard = titledCard("WHY SLOW HASHING MATTERS", "A longer bar means each password guess costs more work.");
             comparisonChart = new ComparisonChart();
             chartCard.add(comparisonChart, BorderLayout.CENTER);
+
             JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
             lower.setOpaque(false);
             lower.add(statsCard);
             lower.add(chartCard);
             root.add(lower, BorderLayout.CENTER);
+
             speedStatus = mutedLabel("Ready to run a local timing comparison.");
             root.add(speedStatus, BorderLayout.SOUTH);
             return root;
@@ -553,11 +893,13 @@ public class PasswordSecurityDemo {
             JPanel root = new JPanel(new BorderLayout(16, 16));
             root.setBackground(BACKGROUND);
             root.setBorder(BorderFactory.createEmptyBorder(18, 8, 10, 8));
+
             JPanel inputCard = titledCard("SAFE BRUTE-FORCE VISUALIZER", "A bounded toy search for classroom visualization—not an attack tool.");
             JPanel inputRow = new JPanel(new BorderLayout(10, 0));
             inputRow.setOpaque(false);
             bruteInput = new JTextField("test");
             styleTextField(bruteInput);
+            bruteInput.setToolTipText("Only lowercase targets from 1 to 4 characters are accepted");
             bruteStart = actionButton("Start search", RED);
             bruteStop = actionButton("Stop", new Color(125, 143, 173));
             bruteStop.setEnabled(false);
@@ -571,9 +913,11 @@ public class PasswordSecurityDemo {
             inputRow.add(buttons, BorderLayout.EAST);
             inputCard.add(inputRow, BorderLayout.CENTER);
             root.add(inputCard, BorderLayout.NORTH);
+
             JPanel visualCard = titledCard("SEARCH TELEMETRY", "Only lowercase targets from 1–4 characters are accepted.");
             bruteGraphic = new BruteForceGraphic();
             visualCard.add(bruteGraphic, BorderLayout.CENTER);
+
             JPanel metricsCard = titledCard("LIVE METRICS", "The visualization stays local and does not touch accounts, websites, or files.");
             JPanel metrics = new JPanel();
             metrics.setOpaque(false);
@@ -595,6 +939,7 @@ public class PasswordSecurityDemo {
             bruteProgress.setAlignmentX(LEFT_ALIGNMENT);
             metrics.add(bruteProgress);
             metricsCard.add(metrics, BorderLayout.CENTER);
+
             JPanel lower = new JPanel(new GridLayout(1, 2, 16, 0));
             lower.setOpaque(false);
             lower.add(visualCard);
@@ -609,8 +954,10 @@ public class PasswordSecurityDemo {
             strengthRating.setForeground(report.color());
             strengthScore.setText("Score " + report.score() + " / 6  •  " + report.length() + " characters");
             strengthSearch.setText("Search space: " + formatNumber(report.searchSpace()) + " possible combinations");
+            strengthEntropy.setText(String.format("Estimated entropy: %.1f bits  •  character set: %d", 
+                    report.entropyBits(), report.characterSetSize()));
             strengthFeedback.setText(report.feedback().isEmpty()
-                    ? "This sample uses a strong mix of length and character types."
+                    ? "This sample uses a strong mix of length and character types with no obvious pattern flags."
                     : "Suggestions: " + String.join("  •  ", report.feedback()));
             strengthMeter.setScore(report.score());
             searchSpaceChart.setReport(report);
@@ -642,10 +989,178 @@ public class PasswordSecurityDemo {
             byte[] saltB = randomSalt();
             saltOutput.setText("PASSWORD: same sample input\n\n"
                     + "SALT A:   " + hex(saltA) + "\n"
-                    + "HASH A:   " + hex(pbkdf2(password, saltA, 120_000)) + "\n\n"
+                    + "HASH A:   " + hex(pbkdf2(password, saltA, PBKDF2_ITERATIONS)) + "\n\n"
                     + "SALT B:   " + hex(saltB) + "\n"
-                    + "HASH B:   " + hex(pbkdf2(password, saltB, 120_000)) + "\n\n"
+                    + "HASH B:   " + hex(pbkdf2(password, saltB, PBKDF2_ITERATIONS)) + "\n\n"
                     + "Same password + different random salt = different stored result.");
+        }
+
+        private void startGuidedDemo() {
+            if (demoWorker != null && !demoWorker.isDone()) return;
+            demoLog.setText("Starting guided walkthrough…\n\n");
+            demoProgress.setValue(0);
+            demoProgress.setString("0 / 6 steps");
+            demoStart.setEnabled(false);
+            demoStop.setEnabled(true);
+
+            demoWorker = new SwingWorker<>() {
+                protected Void doInBackground() throws Exception {
+                    String weak = "password123";
+                    String sample = "Orbit7!Sky";
+                    PasswordReport weakReport = analyzePassword(weak);
+                    PasswordReport sampleReport = analyzePassword(sample);
+                    publish(new DemoUpdate(1, "The checker flags '" + weak + "' as " + weakReport.rating()
+                            + " and rates the mixed sample " + sampleReport.rating() + "."));
+                    Thread.sleep(400);
+
+                    byte[] sampleBytes = sample.getBytes(StandardCharsets.UTF_8);
+                    publish(new DemoUpdate(2, "The sample becomes " + sampleBytes.length
+                            + " UTF-8 bytes: " + hex(sampleBytes) + "."));
+                    Thread.sleep(400);
+
+                    String firstHash = hex(hash(sampleBytes));
+                    String secondHash = hex(hash((sample + "!").getBytes(StandardCharsets.UTF_8)));
+                    int changedPositions = 0;
+                    for (int index = 0; index < firstHash.length(); index++) {
+                        if (firstHash.charAt(index) != secondHash.charAt(index)) changedPositions++;
+                    }
+                    publish(new DemoUpdate(3, "Adding one character changes " + changedPositions
+                            + " of " + firstHash.length() + " hexadecimal digest positions."));
+                    Thread.sleep(400);
+
+                    byte[] saltA = randomSalt();
+                    byte[] saltB = randomSalt();
+                    byte[] storedA = pbkdf2(sample, saltA, PBKDF2_ITERATIONS);
+                    byte[] storedB = pbkdf2(sample, saltB, PBKDF2_ITERATIONS);
+                    publish(new DemoUpdate(4, "The same password gets two different PBKDF2 values because the salts differ: "
+                            + !MessageDigest.isEqual(storedA, storedB) + "."));
+                    Thread.sleep(400);
+
+                    long shaStart = System.nanoTime();
+                    for (int index = 0; index < 2_000; index++) hash(sampleBytes);
+                    double shaMillis = (System.nanoTime() - shaStart) / 1_000_000.0;
+                    long pbkdfStart = System.nanoTime();
+                    pbkdf2(sample, saltA, PBKDF2_ITERATIONS);
+                    double pbkdfMillis = (System.nanoTime() - pbkdfStart) / 1_000_000.0;
+                    publish(new DemoUpdate(5, String.format("Fast SHA-256 finished 2,000 operations in %.2f ms; one PBKDF2 run took %.2f ms.",
+                            shaMillis, pbkdfMillis)));
+                    Thread.sleep(400);
+
+                    long targetAttempt = 1;
+                    while (!"cat".equals(candidateForAttempt(targetAttempt))) targetAttempt++;
+                    publish(new DemoUpdate(6, "The bounded visualizer reaches the toy target 'cat' after "
+                            + formatNumber(targetAttempt) + " candidates."));
+                    return null;
+                }
+
+                protected void process(List<DemoUpdate> updates) {
+                    for (DemoUpdate update : updates) appendDemoUpdate(update);
+                }
+
+                protected void done() {
+                    if (isCancelled()) {
+                        demoLog.append("\nWalkthrough stopped.\n");
+                    } else {
+                        demoProgress.setValue(100);
+                        demoProgress.setString("6 / 6 steps complete");
+                        demoLog.append("\nWalkthrough complete.\n");
+                    }
+                    demoStart.setEnabled(true);
+                    demoStop.setEnabled(false);
+                }
+            };
+            demoWorker.execute();
+        }
+
+        private void appendDemoUpdate(DemoUpdate update) {
+            int progress = Math.min(100, update.step() * 100 / 6);
+            demoProgress.setValue(progress);
+            demoProgress.setString(update.step() + " / 6 steps");
+            demoLog.append(String.format("STEP %d  %s%n%n", update.step(), update.message()));
+            demoLog.setCaretPosition(demoLog.getDocument().getLength());
+        }
+
+        private void stopGuidedDemo() {
+            if (demoWorker != null) demoWorker.cancel(true);
+        }
+
+        private void createVerificationRecord() {
+            String password = passwordText(verifyCreateInput);
+            String confirmation = passwordText(verifyConfirmInput);
+            if (password.isEmpty()) {
+                setVerificationError("Enter a sample password first.");
+                return;
+            }
+            if (!password.equals(confirmation)) {
+                setVerificationError("The two sample passwords do not match.");
+                return;
+            }
+
+            verificationSalt = randomSalt();
+            verificationHash = pbkdf2(password, verificationSalt, PBKDF2_ITERATIONS);
+            verifyStatus.setForeground(GREEN);
+            verifyStatus.setText("Record created. The plaintext is not part of the stored record.");
+            verifyOutput.setText("ALGORITHM: PBKDF2WithHmacSHA256\n"
+                    + "ITERATIONS: " + PBKDF2_ITERATIONS + "\n"
+                    + "SALT:       " + hex(verificationSalt) + "\n"
+                    + "DERIVED HASH:" + hex(verificationHash) + "\n\n"
+                    + "The next verification recomputes a hash with this salt and compares the bytes.");
+        }
+
+        private void verifyPassword() {
+            if (verificationSalt == null || verificationHash == null) {
+                setVerificationError("Create an in-memory record before verifying a candidate.");
+                return;
+            }
+            String candidate = passwordText(verifyCandidateInput);
+            if (candidate.isEmpty()) {
+                setVerificationError("Enter a candidate sample password.");
+                return;
+            }
+            byte[] candidateHash = pbkdf2(candidate, verificationSalt, PBKDF2_ITERATIONS);
+            if (MessageDigest.isEqual(verificationHash, candidateHash)) {
+                verifyStatus.setForeground(GREEN);
+                verifyStatus.setText("MATCH: the candidate produced the same derived bytes.");
+            } else {
+                verifyStatus.setForeground(RED);
+                verifyStatus.setText("NO MATCH: the candidate produced different derived bytes.");
+            }
+        }
+
+        private void setVerificationError(String message) {
+            verifyStatus.setForeground(RED);
+            verifyStatus.setText(message);
+        }
+
+        private void resetVerification() {
+            verificationSalt = null;
+            verificationHash = null;
+            verifyCreateInput.setText("");
+            verifyConfirmInput.setText("");
+            verifyCandidateInput.setText("");
+            verifyStatus.setForeground(MUTED);
+            verifyStatus.setText("No record yet. Create one to begin.");
+            verifyOutput.setText("No stored record yet.\n");
+        }
+
+        private void updateBytes() {
+            String input = passwordText(byteInput);
+            byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
+            StringBuilder output = new StringBuilder();
+            output.append("TEXT: ").append(input).append('\n');
+            output.append("UTF-8 BYTE COUNT: ").append(bytes.length).append("\n\n");
+            output.append("INDEX  DISPLAY  DEC  HEX   BINARY\n");
+            output.append("-----  -------  ---  ----  --------\n");
+            for (int index = 0; index < bytes.length; index++) {
+                int value = bytes[index] & 0xff;
+                String display = value >= 32 && value <= 126 ? "'" + (char) value + "'" : "·";
+                output.append(String.format("%5d  %-7s  %3d  %02X    %s%n",
+                        index, display, value, value, binary(value)));
+            }
+            output.append("\nUTF-8 is variable-width: one visible character can occupy one or more bytes.");
+            byteOutput.setText(output.toString());
+            byteOutput.setCaretPosition(0);
+            byteGraphic.setBytes(bytes);
         }
 
         private void runSpeedComparison() {
@@ -655,19 +1170,22 @@ public class PasswordSecurityDemo {
             pbkdfTimeLabel.setText("measuring…");
             slowdownLabel.setText("measuring…");
             comparisonChart.setValues(0, 0);
+
             String password = passwordText(speedInput);
-            SwingWorker<SpeedResult, Void> worker = new SwingWorker<>() {
+            speedWorker = new SwingWorker<>() {
                 protected SpeedResult doInBackground() {
                     byte[] bytes = password.getBytes(StandardCharsets.UTF_8);
                     byte[] salt = randomSalt();
                     int shaAttempts = 10_000;
                     int pbkdfAttempts = 3;
-                    int iterations = 120_000;
+                    int iterations = PBKDF2_ITERATIONS;
                     hash(bytes);
                     pbkdf2(password, salt, iterations);
+
                     long shaStart = System.nanoTime();
                     for (int index = 0; index < shaAttempts; index++) hash(bytes);
                     long shaNanos = System.nanoTime() - shaStart;
+
                     long pbkdfStart = System.nanoTime();
                     for (int index = 0; index < pbkdfAttempts; index++) pbkdf2(password, salt, iterations);
                     long pbkdfNanos = System.nanoTime() - pbkdfStart;
@@ -686,6 +1204,8 @@ public class PasswordSecurityDemo {
                         slowdownLabel.setText(String.format("%.0fx slower", multiplier));
                         comparisonChart.setValues(result.shaMillis(), result.pbkdfMillis());
                         speedStatus.setText("Done. PBKDF2 used " + result.iterations() + " iterations in this demo.");
+                    } catch (java.util.concurrent.CancellationException exception) {
+                        speedStatus.setText("Benchmark reset.");
                     } catch (InterruptedException exception) {
                         Thread.currentThread().interrupt();
                         speedStatus.setText("Benchmark interrupted.");
@@ -696,7 +1216,7 @@ public class PasswordSecurityDemo {
                     }
                 }
             };
-            worker.execute();
+            speedWorker.execute();
         }
 
         private void startBruteForce() {
@@ -706,6 +1226,7 @@ public class PasswordSecurityDemo {
                 bruteStatus.setText("Use only 1–4 lowercase letters.");
                 return;
             }
+
             long total = totalCandidates(target.length());
             bruteStart.setEnabled(false);
             bruteStop.setEnabled(true);
@@ -720,6 +1241,7 @@ public class PasswordSecurityDemo {
             bruteElapsed.setText("Elapsed: 0 ms");
             bruteGraphic.reset(total);
             bruteStartNanos = System.nanoTime();
+
             bruteWorker = new SwingWorker<>() {
                 protected BruteResult doInBackground() {
                     for (long attempt = 1; attempt <= total; attempt++) {
@@ -790,6 +1312,69 @@ public class PasswordSecurityDemo {
         private void stopBruteForce() {
             if (bruteWorker != null) bruteWorker.cancel(true);
         }
+
+        private void resetAll() {
+            if (bruteWorker != null) bruteWorker.cancel(true);
+            if (demoWorker != null) demoWorker.cancel(true);
+
+            strengthInput.setText("Orbit7!Sky");
+            hashInput.setText("Orbit7!Sky");
+            speedInput.setText("Orbit7!Sky");
+            bruteInput.setText("test");
+            updateHash();
+            updateSalt();
+            runSpeedReset();
+
+            bruteStart.setEnabled(true);
+            bruteStop.setEnabled(false);
+            bruteInput.setEnabled(true);
+            bruteStatus.setForeground(TEXT);
+            bruteStatus.setText("Ready. Try a short sample such as 'test'.");
+            bruteCandidate.setText("Current candidate: —");
+            bruteAttempts.setText("Attempts: 0");
+            bruteElapsed.setText("Elapsed: 0 ms");
+            bruteProgress.setMaximum((int) totalCandidates(4));
+            bruteProgress.setValue(0);
+            bruteProgress.setString("0 / " + formatNumber(totalCandidates(4)));
+            bruteGraphic.reset(totalCandidates(4));
+
+            resetVerification();
+            verifyCreateInput.setText("DemoPass7!");
+            verifyConfirmInput.setText("DemoPass7!");
+            verifyCandidateInput.setText("DemoPass7!");
+
+            byteInput.setText("Orbit7!Sky");
+            updateBytes();
+            demoLog.setText("Ready. Start the guided demo when you are presenting.\n");
+            demoProgress.setValue(0);
+            demoProgress.setString("0 / 6 steps");
+            demoStart.setEnabled(true);
+            demoStop.setEnabled(false);
+            tabs.setSelectedIndex(0);
+        }
+
+        private void runSpeedReset() {
+            if (speedWorker != null && !speedWorker.isDone()) speedWorker.cancel(true);
+            speedButton.setEnabled(true);
+            speedStatus.setText("Ready to run a local timing comparison.");
+            shaTimeLabel.setText("—");
+            pbkdfTimeLabel.setText("—");
+            slowdownLabel.setText("—");
+            comparisonChart.setValues(0, 0);
+        }
+
+        private void showHelp() {
+            JOptionPane.showMessageDialog(this,
+                    "HashGuard is a local classroom prototype.\n\n"
+                            + "Strength Lab estimates password characteristics.\n"
+                            + "Hash + Salt shows SHA-256 avalanche behavior and salted PBKDF2.\n"
+                            + "Speed Lab measures fast hashing versus deliberate work.\n"
+                            + "Brute-Force Visualizer only enumerates lowercase samples up to four characters.\n"
+                            + "Verification demonstrates salt + hash comparison.\n"
+                            + "Byte Inspector shows the UTF-8 memory representation.\n\n"
+                            + "Do not enter a real password. Nothing is sent over the network.",
+                    "About HashGuard", JOptionPane.INFORMATION_MESSAGE);
+        }
     }
 
     private static class StrengthMeter extends JPanel {
@@ -835,7 +1420,9 @@ public class PasswordSecurityDemo {
     private static class SearchSpaceChart extends JPanel {
         private PasswordReport report;
 
-        SearchSpaceChart() { setOpaque(false); }
+        SearchSpaceChart() {
+            setOpaque(false);
+        }
 
         void setReport(PasswordReport report) {
             this.report = report;
@@ -853,6 +1440,7 @@ public class PasswordSecurityDemo {
             g.setFont(SMALL_FONT);
             g.drawString("SEARCH-SPACE GROWTH", 12, 22);
             g.drawString("possible combinations", 12, getHeight() - 12);
+
             int maxBars = Math.min(12, Math.max(5, report.length() + 2));
             int chartLeft = 15;
             int chartBottom = getHeight() - 30;
@@ -964,6 +1552,70 @@ public class PasswordSecurityDemo {
         }
     }
 
+    private static class ByteGraphic extends JPanel {
+        private byte[] bytes = new byte[0];
+
+        ByteGraphic() {
+            setOpaque(false);
+            setPreferredSize(new Dimension(420, 260));
+        }
+
+        void setBytes(byte[] bytes) {
+            this.bytes = java.util.Arrays.copyOf(bytes, bytes.length);
+            repaint();
+        }
+
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(new Color(12, 19, 34));
+            g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+            g.setColor(MUTED);
+            g.setFont(SMALL_FONT);
+            g.drawString("UTF-8 BYTE CELLS", 14, 22);
+
+            if (bytes.length == 0) {
+                g.setColor(TEXT);
+                g.drawString("No bytes yet", 14, 55);
+                g.dispose();
+                return;
+            }
+
+            int available = Math.max(100, getWidth() - 30);
+            int columns = Math.max(1, available / 58);
+            int cellWidth = Math.max(42, (available - (columns - 1) * 6) / columns);
+            int cellHeight = 43;
+            int rowGap = 9;
+            int rowLimit = Math.max(1, (getHeight() - 74) / (cellHeight + rowGap));
+            int visible = Math.min(bytes.length, columns * rowLimit);
+            for (int index = 0; index < visible; index++) {
+                int row = index / columns;
+                int column = index % columns;
+                int x = 15 + column * (cellWidth + 6);
+                int y = 36 + row * (cellHeight + rowGap);
+                int value = bytes[index] & 0xff;
+                g.setColor(new Color(22, 79 + value / 5, 123 + value / 4));
+                g.fillRoundRect(x, y, cellWidth, cellHeight, 8, 8);
+                g.setColor(TEXT);
+                g.setFont(new Font("Monospaced", Font.BOLD, 16));
+                String hexValue = String.format("%02X", value);
+                g.drawString(hexValue, x + cellWidth / 2 - g.getFontMetrics().stringWidth(hexValue) / 2, y + 19);
+                g.setFont(new Font("SansSerif", Font.PLAIN, 10));
+                g.setColor(MUTED);
+                String indexLabel = "byte " + index;
+                g.drawString(indexLabel, x + cellWidth / 2 - g.getFontMetrics().stringWidth(indexLabel) / 2, y + 35);
+            }
+            g.setColor(MUTED);
+            g.setFont(SMALL_FONT);
+            String footer = bytes.length > visible
+                    ? "Showing " + visible + " of " + bytes.length + " bytes"
+                    : bytes.length + " byte" + (bytes.length == 1 ? "" : "s") + " shown";
+            g.drawString(footer, 15, getHeight() - 14);
+            g.dispose();
+        }
+    }
+
     private static class BruteForceGraphic extends JPanel {
         private long total;
         private long attempts;
@@ -1000,6 +1652,7 @@ public class PasswordSecurityDemo {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setColor(new Color(12, 19, 34));
             g.fillRoundRect(0, 0, getWidth(), getHeight(), 14, 14);
+
             int centerX = getWidth() / 2;
             int centerY = Math.min(145, getHeight() / 2);
             int radius = Math.min(88, Math.max(52, getWidth() / 5));
@@ -1010,6 +1663,7 @@ public class PasswordSecurityDemo {
             g.setColor(found ? GREEN : RED);
             g.drawArc(centerX - radius, centerY - radius, radius * 2, radius * 2,
                     220, (int) (-280 * fraction));
+
             g.setColor(TEXT);
             g.setFont(new Font("Monospaced", Font.BOLD, 28));
             String shown = candidate.isEmpty() ? "—" : candidate;
@@ -1020,6 +1674,7 @@ public class PasswordSecurityDemo {
             String label = found ? "FOUND" : "CURRENT CANDIDATE";
             int labelWidth = g.getFontMetrics().stringWidth(label);
             g.drawString(label, centerX - labelWidth / 2, centerY + 33);
+
             g.setColor(MUTED);
             g.drawString("enumerating lowercase candidates", 15, getHeight() - 24);
             g.drawString(total == 0 ? "0 total" : formatNumber(total) + " total candidates", 15, getHeight() - 9);
@@ -1028,11 +1683,14 @@ public class PasswordSecurityDemo {
     }
 
     private record PasswordReport(int length, int score, String rating, Color color,
-                                  int characterSetSize, long searchSpace, List<String> feedback) {}
+                                  int characterSetSize, long searchSpace, double entropyBits,
+                                  List<String> feedback) {}
 
     private record SpeedResult(double shaMillis, double pbkdfMillis, int iterations) {}
 
     private record BruteProgress(long attempts, String candidate) {}
 
     private record BruteResult(boolean found, long attempts, String candidate) {}
+
+    private record DemoUpdate(int step, String message) {}
 }
