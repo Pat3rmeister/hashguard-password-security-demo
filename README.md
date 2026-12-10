@@ -1,43 +1,24 @@
 # HashGuard
 
-HashGuard is an educational Java command-line prototype for exploring password security. It currently checks password strength and demonstrates SHA-256 hashing and salting.
+HashGuard is an educational Java command-line prototype that checks password strength and demonstrates SHA-256 hashing, salting, and slow password hashing with PBKDF2.
 
-> This project is for classroom demonstration only. Never enter a real password.
+> This project is for local classroom demonstrations only. Never enter a real password.
 
-## Current features
+## Features
 
-### 1. Password-strength checker
+- Password-strength analysis with feedback
+- Clear weak, moderate, or strong rating
+- Score based on length, character variety, and predictable patterns
+- Suggestions for improving the password
+- Visual strength bar
+- Estimated search-space size based on length and character set
+- SHA-256 hash demonstration
+- Salted versus unsalted hash comparison
+- Fast SHA-256 versus slow PBKDF2 timing comparison
 
-- Rates a sample password as weak, moderate, or strong
-- Produces a score based on length and character variety
-- Detects a few common words and predictable sequences
-- Provides suggestions for improvement
-- Displays a visual strength bar
-- Estimates the size of the possible search space
-
-### 2. SHA-256 hashing demo
-
-- Displays the UTF-8 bytes of a sample password
-- Generates a SHA-256 hash
-- Shows how changing one character creates a very different hash
-
-### 3. Salting demo
-
-- Compares an unsalted hash with salted hashes
-- Generates two random salts
-- Shows how the same password can produce different stored hashes
-
-## Running the program
+## Run
 
 Requires Java 17 or newer.
-
-Using Java source-file mode:
-
-~~~bash
-java src/main/java/PasswordSecurityDemo.java
-~~~
-
-Or compile it first:
 
 ~~~bash
 javac -d out src/main/java/PasswordSecurityDemo.java
@@ -50,17 +31,19 @@ java -cp out PasswordSecurityDemo
 1. Check password strength
 2. Demonstrate SHA-256 hashing
 3. Demonstrate salting
-4. Exit
+4. Compare fast and slow hashing
+5. Exit
 ~~~
+
+The slow-hashing demo uses PBKDF2 from the Java standard library as a classroom stand-in for bcrypt or Argon2. It shows why password storage should use a deliberately slow, salted, adaptive algorithm rather than a single fast SHA-256 operation.
 
 ## Planned extensions
 
-- Add bcrypt or Argon2 timing comparisons
 - Add a graphical interface
 - Add a safe, controlled brute-force visualization
-- Add charts and unit tests
-- Expand the dictionary and pattern detector
+- Add charts for search-space growth
+- Add unit tests and a small dictionary-pattern detector
 
 ## Educational focus
 
-HashGuard connects cybersecurity concepts to computer organization by showing how text becomes bytes, how hashing transforms input, how salts change stored results, and how simple algorithms can analyze security-related input.
+HashGuard connects cybersecurity concepts to computer organization by showing how software analyzes input, estimates a search space, converts text into bytes, and uses hashing algorithms with different performance characteristics.
