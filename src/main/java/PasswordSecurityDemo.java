@@ -106,27 +106,51 @@ public class PasswordSecurityDemo {
     private static void runSelfTest() {
         PasswordReport weak = analyzePassword("password123");
         PasswordReport strong = analyzePassword("Orbit7!Sky");
-        require(weak.score() < strong.score(), "password pattern scoring");
-        require(weak.feedback().stream().anyMatch(message -> message.contains("common")),
-                "common-pattern feedback");
-        require(strong.entropyBits() > 30, "entropy estimate");
-        require("a".equals(candidateForAttempt(1)), "first brute-force candidate");
-        require("z".equals(candidateForAttempt(26)), "last one-character candidate");
-        require("aa".equals(candidateForAttempt(27)), "first two-character candidate");
-        require("zzzz".equals(candidateForAttempt(totalCandidates(4))), "last four-character candidate");
+        int passed = 0;
+        passed += check("common sample rates WEAK", "WEAK".equals(weak.rating()));
+        passed += check("mixed sample rates STRONG", "STRONG".equals(strong.rating()));
+        passed += check("weak score is lower than strong score", weak.score() < strong.score());
+        passed += check("common-pattern feedback", weak.feedback().stream()
+                .anyMatch(message -> message.contains("common")));
+        passed += check("repeated-character warning", analyzePassword("aaabB7!").feedback().stream()
+                .anyMatch(message -> message.contains("same character")));
+        passed += check("sequence warning", analyzePassword("abcX7!yz").feedback().stream()
+                .anyMatch(message -> message.contains("runs")));
+        passed += check("repeated-block warning", analyzePassword("echoechoX7!").feedback().stream()
+                .anyMatch(message -> message.contains("block")));
+        passed += check("empty input has zero estimated entropy", analyzePassword("").entropyBits() == 0.0);
+        passed += check("mixed sample entropy estimate exceeds 30 bits", strong.entropyBits() > 30);
+        passed += check("single lowercase character has 26 combinations", analyzePassword("a").searchSpace() == 26);
+        byte[] sample = "Orbit7!Sky".getBytes(StandardCharsets.UTF_8);
+        passed += check("SHA-256 produces 32 bytes", hash(sample).length == 32);
+        passed += check("SHA-256 repeats for identical bytes", MessageDigest.isEqual(hash(sample), hash(sample)));
+        passed += check("appending ! changes SHA-256 output", !MessageDigest.isEqual(
+                hash(sample), hash("Orbit7!Sky!".getBytes(StandardCharsets.UTF_8))));
+        passed += check("first brute-force candidate is a", "a".equals(candidateForAttempt(1)));
+        passed += check("last one-character candidate is z", "z".equals(candidateForAttempt(26)));
+        passed += check("first two-character candidate is aa", "aa".equals(candidateForAttempt(27)));
+        passed += check("cat occurs on attempt 2074", "cat".equals(candidateForAttempt(2074)));
+        passed += check("last four-character candidate is zzzz",
+                "zzzz".equals(candidateForAttempt(totalCandidates(4))));
+        passed += check("four-letter search is capped at 475254 candidates", totalCandidates(4) == 475_254);
 
         byte[] salt = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
         byte[] first = pbkdf2("demo", salt, 1_000);
         byte[] second = pbkdf2("demo", salt, 1_000);
-        require(MessageDigest.isEqual(first, second), "repeatable PBKDF2 result");
-        require(!MessageDigest.isEqual(first, pbkdf2("different", salt, 1_000)),
-                "different password produces different PBKDF2 result");
-        require("c3a9".equals(hex("é".getBytes(StandardCharsets.UTF_8))), "UTF-8 encoding");
-        System.out.println("HashGuard self-test passed.");
+        passed += check("PBKDF2 repeats for identical password, salt, and cost", MessageDigest.isEqual(first, second));
+        passed += check("PBKDF2 rejects a different password", !MessageDigest.isEqual(
+                first, pbkdf2("different", salt, 1_000)));
+        passed += check("PBKDF2 differs with another salt", !MessageDigest.isEqual(
+                first, pbkdf2("demo", "fedcba9876543210".getBytes(StandardCharsets.UTF_8), 1_000)));
+        passed += check("UTF-8 encodes é as c3a9", "c3a9".equals(hex("é".getBytes(StandardCharsets.UTF_8))));
+        passed += check("UTF-8 encodes café in five bytes", "café".getBytes(StandardCharsets.UTF_8).length == 5);
+        System.out.println(passed + "/" + passed + " self-tests passed.");
     }
 
-    private static void require(boolean condition, String description) {
+    private static int check(String description, boolean condition) {
         if (!condition) throw new AssertionError("Self-test failed: " + description);
+        System.out.println("PASS  " + description);
+        return 1;
     }
 
     private static PasswordReport analyzePassword(String password) {

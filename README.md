@@ -69,7 +69,7 @@ For a terminal-only launch check:
 java src/main/java/PasswordSecurityDemo.java --cli
 ```
 
-For the dependency-free core smoke test:
+For the dependency-free core test suite (24 checks with individual PASS lines):
 
 ```bash
 java src/main/java/PasswordSecurityDemo.java --self-test
@@ -87,6 +87,8 @@ does not send input over the network.
 
 - [Demo script](docs/demo-script.md) — a ready-to-use 3–5 minute presentation
   plan.
+- [Test results](docs/test-results.md) — expected and observed results for 24
+  normal and edge-case checks.
 - [Architecture notes](docs/architecture.md) — data flow, implementation
   pieces, and safety boundaries.
 - [MIT License](LICENSE)
